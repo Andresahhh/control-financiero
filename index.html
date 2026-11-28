@@ -82,7 +82,7 @@
     </section>
 
     <!-- Notificación Toast -->
-    <div id="toast" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 px-4 py-3 rounded-xl text-white text-sm font-semibold shadow-lg z-50"></div>
+    <div id="toast" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 px-4 py-3 rounded-xl text-white text-sm font-semibold shadow-lg z-50 max-w-sm text-center"></div>
   </main>
 
   <!-- Modal Configuración URL Apps Script -->
@@ -106,120 +106,190 @@
   </div>
 
   <script>
-    const GEMINI_API_KEY = "AQ.Ab8RN6Kf-34W5ytce2k119_1lOUotlWDkv0evKPYKsmYySZzLA"; // Obtén una gratis en aistudio.google.com
+    const STORAGE_KEY = "apps_script_url_finanzas";
+    let recognition = null;
+    let escuchando = false;
 
-/**
- * Endpoint GET: La app móvil llama a esta URL para leer el balance y la alerta semanal.
- */
-function doGet(e) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheetDash = ss.getSheetByName("Reporte_Semanal");
+    const formatoMoneda = new Intl.NumberFormat("es-CO", {
+      style: "currency",
+      currency: "COP",
+      maximumFractionDigits: 0
+    });
 
-  const semana = sheetDash.getRange("C5").getValue();
-  const ingresos = sheetDash.getRange("B8").getValue();
-  const gastos = sheetDash.getRange("D8").getValue();
-  const balance = sheetDash.getRange("F8").getValue();
-  const alerta = sheetDash.getRange("B10").getValue();
+    window.addEventListener("DOMContentLoaded", () => {
+      inicializarVoz();
+      const urlGuardada = localStorage.getItem(STORAGE_KEY);
+      if (urlGuardada) {
+        cargarReporte();
+      } else {
+        abrirModalConfig();
+      }
+    });
 
-  const respuesta = {
-    status: "ok",
-    semana: semana,
-    ingresos: ingresos,
-    gastos: gastos,
-    balance: balance,
-    alerta: alerta,
-    enAlerta: balance < 0
-  };
-
-  return ContentService
-    .createTextOutput(JSON.stringify(respuesta))
-    .setMimeType(ContentService.MimeType.JSON);
-}
-
-/**
- * Endpoint POST: Recibe el texto dictado o escrito desde la app,
- * lo estructura con Gemini IA y lo inserta en la pestaña 'Movimientos'.
- */
-function doPost(e) {
-  try {
-    const data = JSON.parse(e.postData.contents);
-    const textoUsuario = data.texto; // Ej: "Gasté 25 mil en almuerzo hoy"
-
-    if (!textoUsuario) {
-      throw new Error("No se recibió texto.");
+    function abrirModalConfig() {
+      document.getElementById("inputScriptUrl").value = localStorage.getItem(STORAGE_KEY) || "";
+      document.getElementById("modalConfig").classList.remove("hidden");
     }
 
-    // 1. Interpretar el texto con Gemini Flash
-    const movimiento = analizarConIA(textoUsuario);
-
-    // 2. Insertar en la primera fila vacía de 'Movimientos' (a partir de la fila 5)
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const sheetMov = ss.getSheetByName("Movimientos");
-    const ultimaFilaConDatos = obtenerPrimeraFilaVacia(sheetMov, 5);
-
-    const hoy = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd");
-
-    sheetMov.getRange(ultimaFilaConDatos, 1).setValue(hoy);                  // Col A: Fecha
-    // Col B (Semana) ya tiene la fórmula =ISOWEEKNUM(A...) preinstalada
-    sheetMov.getRange(ultimaFilaConDatos, 3).setValue(movimiento.tipo);      // Col C: Tipo
-    sheetMov.getRange(ultimaFilaConDatos, 4).setValue(movimiento.categoria); // Col D: Categoría
-    sheetMov.getRange(ultimaFilaConDatos, 5).setValue(movimiento.descripcion);// Col E: Descripción
-    sheetMov.getRange(ultimaFilaConDatos, 6).setValue(movimiento.monto);     // Col F: Monto
-
-    // Forzar recálculo de fórmulas antes de devolver el nuevo estado
-    SpreadsheetApp.flush();
-
-    return doGet(e); // Devuelve inmediatamente el reporte semanal actualizado
-
-  } catch (error) {
-    return ContentService
-      .createTextOutput(JSON.stringify({ status: "error", message: error.toString() }))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-}
-
-/**
- * Busca la primera fila vacía en la columna A desde filaInicio
- */
-function obtenerPrimeraFilaVacia(sheet, filaInicio) {
-  const valores = sheet.getRange(filaInicio, 1, 100, 1).getValues();
-  for (let i = 0; i < valores.length; i++) {
-    if (valores[i][0] === "" || valores[i][0] === null) {
-      return filaInicio + i;
+    function cerrarModalConfig() {
+      document.getElementById("modalConfig").classList.add("hidden");
     }
-  }
-  return sheet.getLastRow() + 1;
-}
 
-/**
- * Llama a Gemini API para convertir lenguaje natural en JSON estructurado
- */
-function analizarConIA(texto) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`;
+    function guardarUrlScript() {
+      const url = document.getElementById("inputScriptUrl").value.trim();
+      if (!url.startsWith("https://script.google.com/")) {
+        mostrarToast("Ingresa una URL válida de Google Apps Script", true);
+        return;
+      }
+      localStorage.setItem(STORAGE_KEY, url);
+      cerrarModalConfig();
+      cargarReporte();
+    }
 
-  const prompt = `Eres un asistente contable. Extrae los datos financieros de la siguiente frase y devuelve ÚNICAMENTE un objeto JSON válido sin bloques de código markdown.
-Categorías válidas: "Salario / Honorarios", "Ventas / Extras", "Alimentación", "Transporte", "Servicios", "Vivienda", "Salud", "Entretenimiento", "Educación", "Otros".
-Formato obligatorio:
-{"tipo": "Ingreso" o "Gasto", "categoria": "Categoría válida", "descripcion": "Resumen corto", "monto": numero_entero_sin_puntos}
+    async function cargarReporte() {
+      const url = localStorage.getItem(STORAGE_KEY);
+      if (!url) return;
 
-Frase: "${texto}"`;
+      document.getElementById("lblAlerta").textContent = "Sincronizando con Google Sheets...";
+      try {
+        const res = await fetch(url, { redirect: "follow" });
+        const data = await res.json();
+        if (data.status === "ok") {
+          actualizarUI(data);
+        } else {
+          mostrarToast("Error en hoja de cálculo: " + (data.message || "Revisa nombres de pestañas"), true);
+        }
+      } catch (err) {
+        mostrarToast("Error de conexión: Verifica que el Script esté publicado como 'Cualquier persona'", true);
+      }
+    }
 
-  const payload = {
-    contents: [{ parts: [{ text: prompt }] }],
-    generationConfig: { responseMimeType: "application/json" }
-  };
+    async function enviarMovimiento() {
+      const url = localStorage.getItem(STORAGE_KEY);
+      if (!url) {
+        abrirModalConfig();
+        return;
+      }
 
-  const options = {
-    method: "post",
-    contentType: "application/json",
-    payload: JSON.stringify(payload)
-  };
+      const txtArea = document.getElementById("txtMovimiento");
+      const texto = txtArea.value.trim();
+      if (!texto) {
+        mostrarToast("Escribe o dicta un movimiento primero", true);
+        return;
+      }
 
-  const response = UrlFetchApp.fetch(url, options);
-  const json = JSON.parse(response.getContentText());
-  const resultadoTexto = json.candidates[0].content.parts[0].text;
-  return JSON.parse(resultadoTexto);
-}
+      const btn = document.getElementById("btnEnviar");
+      btn.disabled = true;
+      btn.textContent = "GUARDANDO EN SHEETS...";
+
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          redirect: "follow",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({ texto })
+        });
+
+        const data = await res.json();
+        if (data.status === "ok") {
+          txtArea.value = "";
+          actualizarUI(data);
+          mostrarToast("Guardado y sumado en Excel correctamente", false);
+        } else {
+          mostrarToast("Error en Apps Script: " + (data.message || "Fallo al procesar"), true);
+        }
+      } catch (err) {
+        mostrarToast("Error al enviar: Revisa la API Key de Gemini en tu Apps Script", true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "GUARDAR EN EXCEL";
+      }
+    }
+
+    function actualizarUI(data) {
+      document.getElementById("lblSemana").textContent = `REPORTE SEMANA ${data.semana || ""}`;
+      document.getElementById("lblAlerta").textContent = data.alerta || "";
+      document.getElementById("lblIngresos").textContent = formatoMoneda.format(data.ingresos || 0);
+      document.getElementById("lblGastos").textContent = formatoMoneda.format(data.gastos || 0);
+
+      const balance = Number(data.balance || 0);
+      const lblBal = document.getElementById("lblBalance");
+      lblBal.textContent = formatoMoneda.format(balance);
+      lblBal.className = `text-3xl font-extrabold mt-1 ${balance < 0 ? "text-rose-700" : "text-slate-800"}`;
+
+      const alertBox = document.getElementById("alertBox");
+      if (data.enAlerta) {
+        alertBox.className = "p-4 rounded-xl border bg-rose-100 border-rose-300 text-rose-900 transition-colors";
+      } else {
+        alertBox.className = "p-4 rounded-xl border bg-emerald-100 border-emerald-300 text-emerald-900 transition-colors";
+      }
+    }
+
+    function inicializarVoz() {
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRecognition) return;
+
+      recognition = new SpeechRecognition();
+      recognition.lang = "es-CO";
+      recognition.interimResults = true;
+
+      recognition.onresult = (event) => {
+        let transcripcion = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          transcripcion += event.results[i][0].transcript;
+        }
+        document.getElementById("txtMovimiento").value = transcripcion;
+      };
+
+      recognition.onend = () => {
+        escuchando = false;
+        actualizarBotonMic();
+      };
+
+      recognition.onerror = () => {
+        escuchando = false;
+        actualizarBotonMic();
+        mostrarToast("Error con el micrófono. Verifica los permisos.", true);
+      };
+    }
+
+    function toggleVoz() {
+      if (!recognition) {
+        mostrarToast("Tu navegador no soporta dictado por voz", true);
+        return;
+      }
+      if (escuchando) {
+        recognition.stop();
+        escuchando = false;
+      } else {
+        recognition.start();
+        escuchando = true;
+      }
+      actualizarBotonMic();
+    }
+
+    function actualizarBotonMic() {
+      const btn = document.getElementById("btnMic");
+      const lbl = document.getElementById("lblEstadoVoz");
+      if (escuchando) {
+        btn.classList.remove("bg-sky-600");
+        btn.classList.add("bg-rose-600", "animate-pulse");
+        lbl.classList.remove("hidden");
+      } else {
+        btn.classList.add("bg-sky-600");
+        btn.classList.remove("bg-rose-600", "animate-pulse");
+        lbl.classList.add("hidden");
+      }
+    }
+
+    function mostrarToast(msg, esError) {
+      const toast = document.getElementById("toast");
+      toast.textContent = msg;
+      toast.className = `fixed bottom-5 left-1/2 -translate-x-1/2 px-4 py-3 rounded-xl text-white text-sm font-semibold shadow-lg z-50 max-w-sm text-center ${
+        esError ? "bg-rose-800" : "bg-emerald-800"
+      }`;
+      setTimeout(() => toast.classList.add("hidden"), 4500);
+    }
   </script>
 </body>
 </html>
